@@ -23,6 +23,8 @@ import org.laoshi.app.data.ChatMsg
 import org.laoshi.app.text.Chinese
 import org.laoshi.app.text.Word
 import org.laoshi.app.text.Phrase
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.OutlinedButton
 import org.laoshi.app.judge.Verdict
 import org.laoshi.app.judge.Tones
 import androidx.compose.foundation.layout.Arrangement
@@ -700,5 +702,26 @@ private fun ToneJudgeCard(vm: ChatViewModel) {
       vm.judge.installed() -> Text("✓ Installed", color = Orange)
       else -> Button(onClick = { vm.download(m) }) { Text("Download (Wi-Fi)") }
     }
+  }
+}
+
+/** Shown on the start after a crash: what went wrong, to copy and send. Stays on the phone otherwise. */
+@Composable
+fun CrashScreen(report: String, onContinue: () -> Unit) {
+  val ctx = LocalContext.current
+  Column(Modifier.fillMaxSize().background(DeepPurple).systemBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text("Laoshi crashed last time", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+    Text("Sorry! Copy this and send it to whoever is fixing the app. It's only the error, none of your chats.", color = Color(0xFFD1C4E9))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Button(onClick = {
+        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Laoshi crash", report))
+        Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+      }) { Text("Copy") }
+      OutlinedButton(onClick = onContinue) { Text("Open Laoshi") }
+    }
+    Text(
+      report, color = Color(0xFFFFCC80), fontSize = 11.sp, lineHeight = 14.sp,
+      modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+    )
   }
 }

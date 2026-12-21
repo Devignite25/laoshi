@@ -125,26 +125,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
   val accel: Accel? get() = engine?.accel
 
-  init {
-    speaker.onTalking = { on ->
-      viewModelScope.launch {
-        talking = on
-        if (!on && handsFree && !busy && !listening) listenHandsFree()
-      }
-    }
-    if (phase == Phase.LOADING) loadGemma()
-    watchDownloads()
-    // Files downloaded before checks existed: verify them once in the background.
-    for (m in ModelFiles.ALL) if (ModelFiles.needsCheck(ctx, m)) viewModelScope.launch {
-      waiting[m.name] = "Checking the file…"
-      val ok = ModelFiles.verify(ctx, m) { f -> waiting[m.name] = "Checking the file… ${(f * 100).toInt()}%" }
-      waiting.remove(m.name)
-      if (!ok) downloadNote = "${m.label} was damaged and has been deleted."
-      else if (phase == Phase.NEED_MODEL && m == brain) loadGemma()
-    }
-    viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) { Chinese.words("你好银行") } // load the pinyin dictionary early
-  }
-
   fun pickTutor(t: Tutor) {
     tutor = t
     prefs.edit().putString("tutor", t.id).apply()
@@ -592,6 +572,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
       },
     )
+  }
+
+  // Runs last, after every property above exists: startup work touches many of them (a field declared below an
+  // init block is still null while it runs, which crashed the app at launch).
+  init {
+    speaker.onTalking = { on ->
+      viewModelScope.launch {
+        talking = on
+        if (!on && handsFree && !busy && !listening) listenHandsFree()
+      }
+    }
+    if (phase == Phase.LOADING) loadGemma()
+    watchDownloads()
+    // Files downloaded before checks existed: verify them once in the background.
+    for (m in ModelFiles.ALL) if (ModelFiles.needsCheck(ctx, m)) viewModelScope.launch {
+      waiting[m.name] = "Checking the file…"
+      val ok = ModelFiles.verify(ctx, m) { f -> waiting[m.name] = "Checking the file… ${(f * 100).toInt()}%" }
+      waiting.remove(m.name)
+      if (!ok) downloadNote = "${m.label} was damaged and has been deleted."
+      else if (phase == Phase.NEED_MODEL && m == brain) loadGemma()
+    }
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) { Chinese.words("你好银行") } // load the pinyin dictionary early
   }
 
   override fun onCleared() {

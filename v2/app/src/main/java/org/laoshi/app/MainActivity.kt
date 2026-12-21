@@ -28,6 +28,24 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    val crashFile = java.io.File(filesDir, "last-crash.txt")
+    // If the app ever crashes, keep the details so the next start can show them (nothing is sent anywhere).
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { t, e ->
+      runCatching {
+        crashFile.writeText("Laoshi ${BuildConfig.VERSION_NAME}, Android ${android.os.Build.VERSION.RELEASE}\n${android.util.Log.getStackTraceString(e)}")
+      }
+      previous?.uncaughtException(t, e)
+    }
+    if (crashFile.exists()) {
+      val report = runCatching { crashFile.readText() }.getOrDefault("")
+      setContent {
+        MaterialTheme(colorScheme = darkColorScheme(primary = Orange, secondary = Purple, surface = DeepPurple, background = DeepPurple)) {
+          org.laoshi.app.ui.CrashScreen(report, onContinue = { crashFile.delete(); recreate() })
+        }
+      }
+      return
+    }
     setContent {
       MaterialTheme(colorScheme = darkColorScheme(primary = Orange, secondary = Purple, surface = DeepPurple, background = DeepPurple)) {
         LaoshiApp(vm, withMic = { action ->
