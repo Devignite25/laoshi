@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  canvas { position: fixed; left: 0; top: 0; display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three.module.js",
+  "three/addons/": "./lib/jsm/",
+  "@pixiv/three-vrm": "./lib/three-vrm.module.js"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+// She is background art: a modest resolution keeps the graphics chip free for Gemma.
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+let vrm = null;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
+scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(1, 2, 2);
+scene.add(sun);
+
+let headY = 0;
+function frame() {
+  if (!vrm) return;
+  headY = vrm.humanoid.getNormalizedBoneNode('head').getWorldPosition(new THREE.Vector3()).y;
+  // Head-to-waist fills the screen; the face sits ~22% from the top, above the controls.
+  const vSpan = headY * 0.62;
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan((vSpan / 2) / 2.0));
+  const face = headY * 1.05;
+  const centerY = face - vSpan * 0.28;
+  camera.position.set(0, centerY, 2.0);
+  camera.lookAt(0, centerY, 0);
+  camera.updateProjectionMatrix();
+}
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, true);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  frame();
+}
+addEventListener('resize', resize);
+addEventListener('error', e => console.log('JSERR ' + e.message));
+resize();
+
+const loader = new GLTFLoader();
+loader.register(p => new VRMLoaderPlugin(p));
+
+let loadToken = 0;
+const clock = new THREE.Clock();
+
+// Mouth: envelope of loudness values (0..1) at `fps`, starting at `t0` (performance.now()).
+let speech = null;
+let mood = 'neutral', moodLevel = 0;
+let nextBlink = 1.5, blinkT = -1;
+
+function post(msg) { if (window.Laoshi) window.Laoshi.onEvent(msg); }
+
+window.setAvatar = (name) => {
+  const token = ++loadToken;
+  post('loading:' + name);
+  loader.load(`models/${name}.vrm`, (gltf) => {
+    if (token !== loadToken) return;
+    if (vrm) { scene.remove(vrm.scene); VRMUtils.deepDispose(vrm.scene); }
+    vrm = gltf.userData.vrm;
+    VRMUtils.removeUnnecessaryVertices(gltf.scene);
+    VRMUtils.rotateVRM0(vrm);
+    scene.add(vrm.scene);
+    vrm.update(0);
+    frame();
+    post('ready:' + name);
+  }, undefined, (e) => post('error:' + e));
+};
+
+window.speak = (envelope, fps) => { speech = { env: envelope, fps, t0: performance.now() }; };
+window.stopSpeaking = () => { speech = null; };
+window.setMood = (m) => { mood = m; };
+// v2: the system voice gives no audio to measure, so while it speaks the mouth moves on its own.
+let talking = false;
+window.talk = (on) => { talking = !!on; };
+// Frame rate: 30 normally, 10 while Gemma is writing (both use the graphics chip).
+let frameGap = 1000 / 30, lastDraw = 0;
+window.setBusy = (on) => { frameGap = on ? 100 : 1000 / 30; };
+
+const VOWELS = ['aa', 'oh', 'ee', 'ih', 'ou'];
+
+let lastW = 0, lastH = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  if (now - lastDraw < frameGap) return;
+  lastDraw = now;
+  // The Android WebView can report a 0-height viewport at startup; keep the canvas matched to the window.
+  if (innerWidth !== lastW || innerHeight !== lastH) { lastW = innerWidth; lastH = innerHeight; resize(); }
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const t = clock.elapsedTime;
+  if (vrm) {
+    const h = vrm.humanoid, em = vrm.expressionManager;
+    // Relaxed arms + breathing + gentle sway.
+    h.getNormalizedBoneNode('leftUpperArm').rotation.z = 1.25;
+    h.getNormalizedBoneNode('rightUpperArm').rotation.z = -1.25;
+    h.getNormalizedBoneNode('leftLowerArm').rotation.y = 0.15;
+    h.getNormalizedBoneNode('rightLowerArm').rotation.y = -0.15;
+    h.getNormalizedBoneNode('chest').rotation.x = Math.sin(t * 1.6) * 0.015;
+    h.getNormalizedBoneNode('spine').rotation.z = Math.sin(t * 0.5) * 0.015;
+    const neck = h.getNormalizedBoneNode('neck');
+    neck.rotation.y = Math.sin(t * 0.35) * 0.06;
+    neck.rotation.x = Math.sin(t * 0.27) * 0.03 + ((speech || talking) ? Math.sin(t * 5) * 0.015 : 0);
+
+    // Blink.
+    if (blinkT < 0 && t > nextBlink) blinkT = 0;
+    let blink = 0;
+    if (blinkT >= 0) {
+      blinkT += dt;
+      blink = Math.sin(Math.min(blinkT / 0.15, 1) * Math.PI);
+      if (blinkT > 0.15) { blinkT = -1; nextBlink = t + 2 + Math.random() * 3; }
+    }
+
+    // Mood eases in/out.
+    moodLevel += ((mood === 'happy' ? 1 : 0) - moodLevel) * Math.min(dt * 4, 1);
+    em.setValue('happy', moodLevel * 0.8);
+    em.setValue('blink', moodLevel > 0.5 ? 0 : blink);
+
+    // Lip sync from the loudness envelope.
+    for (const v of VOWELS) em.setValue(v, 0);
+    if (speech) {
+      const i = Math.floor((performance.now() - speech.t0) / 1000 * speech.fps);
+      if (i >= speech.env.length) { speech = null; post('spoke'); }
+      else if (i >= 0) {
+        const open = Math.min(1, speech.env[i] * 1.2);
+        const vowel = VOWELS[Math.floor(i / 4) % VOWELS.length];
+        em.setValue(vowel, open * (vowel === 'aa' ? 1 : 0.8));
+      }
+    } else if (talking) {
+      // Syllable-like rhythm (~5 per second) with a little irregularity.
+      const syl = Math.abs(Math.sin(t * 15.7)) * (0.6 + 0.4 * Math.sin(t * 3.3 + Math.sin(t * 1.7)));
+      const vowel = VOWELS[Math.floor(t * 5) % VOWELS.length];
+      em.setValue(vowel, Math.min(1, 0.15 + syl * 0.75) * (vowel === 'aa' ? 1 : 0.8));
+    }
+    vrm.update(dt);
+  }
+  renderer.render(scene, camera);
+}
+animate();
+post('page');
+</script>
+</body>
+</html>

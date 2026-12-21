@@ -1,0 +1,24 @@
+*.iml
+.gradle/
+.idea/
+local.properties
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+*.apk
+*.aab
+*.jks
+*.keystore
+models/
+*.gguf
+*.onnx
+*.bin
+
+# the avatars are part of the app (the "models/" rule above is for AI model files)
+!**/assets/avatar/models/
+.kotlin/
+__pycache__/
+# v1's bundled third-party speech library (51 MB); v1 is retired
+app/libs/*.aar

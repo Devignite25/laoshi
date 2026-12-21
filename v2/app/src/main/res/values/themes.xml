@@ -1,0 +1,7 @@
+<resources>
+  <style name="Theme.Laoshi" parent="android:Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#FF1A0B3D</item>
+    <item name="android:statusBarColor">#FF1A0B3D</item>
+    <item name="android:navigationBarColor">#FF1A0B3D</item>
+  </style>
+</resources>
