@@ -34,15 +34,22 @@ class Speaker(ctx: Context) {
     // must not, or hands-free would start listening over her new sentence.
     tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
       override fun onStart(id: String) {
-        if (id.startsWith(gen)) onTalking(true)
+        if (id.startsWith(gen)) {
+          VoiceLog.add("voice: started $id")
+          onTalking(true)
+        }
       }
 
       override fun onDone(id: String) {
-        if (id == lastId) onTalking(false)
+        if (id == lastId) {
+          VoiceLog.add("voice: finished $id")
+          onTalking(false)
+        }
       }
 
       @Deprecated("Deprecated in Java")
       override fun onError(id: String) {
+        VoiceLog.add("voice: error on $id (last=$lastId)")
         if (id == lastId) onTalking(false) // a middle piece failing must not end the talking (hands-free would cut in)
       }
 
@@ -56,11 +63,15 @@ class Speaker(ctx: Context) {
   fun hasChinese(): Boolean = ready && tts.isLanguageAvailable(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE
 
   fun speak(text: String, speed: Float = rate) {
-    if (!ready) return
+    if (!ready) {
+      VoiceLog.add("voice: not ready, can't speak")
+      return
+    }
     val parts = splitByScript(org.laoshi.app.text.Chinese.speakable(text))
     if (parts.isEmpty()) return
     gen = "g${System.nanoTime()}-" // set before stopping, so the old speech's callbacks are ignored
     lastId = gen + parts.lastIndex
+    VoiceLog.add("voice: speak ${parts.size} piece(s), ${text.length} chars")
     tts.stop()
     tts.setSpeechRate(speed)
     parts.forEachIndexed { i, (chunk, chinese) ->
@@ -74,6 +85,7 @@ class Speaker(ctx: Context) {
     gen = "g${System.nanoTime()}-"
     lastId = ""
     tts.stop()
+    VoiceLog.add("voice: stop (was talking: $wasTalking)")
     if (wasTalking) onTalking(false)
   }
 
@@ -123,6 +135,7 @@ class Listener(private val ctx: Context) {
   /** Retries after the recognizer says "busy"/"client" right after a previous session (it needs a moment). */
   private var retries = 0
   private var starting = false
+  private var startingSince = 0L
   private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
   /** Languages already confirmed installed, so the pack check runs once, not before every tap. */
@@ -146,7 +159,9 @@ class Listener(private val ctx: Context) {
    * (Android shows its own prompt) and reports that instead of listening. Speech never goes to a server.
    */
   fun start(chinese: Boolean, onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
-    if (starting) return // a start is already on its way (pack check running): don't open a second session
+    VoiceLog.add("mic: start ${if (chinese) "Mandarin" else "English"} (starting=$starting active=$active)")
+    if (starting && System.currentTimeMillis() - startingSince < 3000) return // a start is on its way (pack check): don't open a second
+    starting = false
     if (active) stop() // cancelling an idle recognizer right before starting makes it answer "busy"
     retries = 0
     if (!onDeviceAvailable) {
@@ -164,10 +179,24 @@ class Listener(private val ctx: Context) {
       return
     }
     starting = true
+    startingSince = System.currentTimeMillis()
+    // If the phone never answers the check, listen anyway after 3 s (a stuck check used to block the mic for good).
+    var answered = false
+    main.postDelayed({
+      if (!answered && starting) {
+        VoiceLog.add("mic: language check didn't answer in 3 s, listening anyway")
+        starting = false
+        answered = true
+        listen(checker, chinese, onPartial, onResult, onError)
+      }
+    }, 3000)
     checker.checkRecognitionSupport(intentFor(chinese), ctx.mainExecutor, object : RecognitionSupportCallback {
       override fun onSupportResult(support: RecognitionSupport) {
+        if (answered) return
+        answered = true
         starting = false
         val installed = support.installedOnDeviceLanguages.any { matches(it, lang) }
+        VoiceLog.add("mic: installed=${support.installedOnDeviceLanguages} pending=${support.pendingOnDeviceLanguages}")
         Log.i("Listener", "installed=${support.installedOnDeviceLanguages} pending=${support.pendingOnDeviceLanguages} supported=${support.supportedOnDeviceLanguages}")
         when {
           installed -> {
@@ -210,7 +239,10 @@ class Listener(private val ctx: Context) {
       }
 
       override fun onError(error: Int) {
+        if (answered) return
+        answered = true
         starting = false
+        VoiceLog.add("mic: language check error $error, listening anyway")
         listen(checker, chinese, onPartial, onResult, onError) // can't check: just try
       }
     })
@@ -243,6 +275,7 @@ class Listener(private val ctx: Context) {
         val now = System.currentTimeMillis()
         val quiet = lastText.isNotBlank() && now - lastChange > quietMs
         if (quiet || now - startedAt > maxMs) {
+          VoiceLog.add("mic: ending the turn ourselves (${if (quiet) "quiet" else "too long"})")
           Log.i("Listener", "ending the turn ourselves (${if (quiet) "quiet" else "too long"}): \"$lastText\"")
           r.stopListening()
           return
@@ -256,6 +289,7 @@ class Listener(private val ctx: Context) {
 
   /** Ends listening now and delivers what was heard so far (a tap on the mic while listening). */
   fun finish() {
+    VoiceLog.add("mic: finish tapped (active=$active, so far \"$lastText\")")
     if (active) rec?.stopListening()
   }
 
@@ -268,13 +302,18 @@ class Listener(private val ctx: Context) {
         if (!active) return
         active = false
         val text = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-        onResult(text.ifBlank { lastText }) // if the final result comes back empty, keep what we saw live
+        // The offline recognizer's final answer is sometimes shorter than what it showed live (whole words
+        // dropped): keep the live text then, since that's what the learner saw and checked.
+        val chosen = if (words(lastText) > words(text)) lastText else text
+        VoiceLog.add("mic: final \"$text\", live \"$lastText\" → using \"$chosen\"")
+        onResult(chosen)
       }
 
       override fun onPartialResults(partial: Bundle) {
         if (!active) return
         val text = partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
         if (text != lastText) {
+          if (lastText.isEmpty()) VoiceLog.add("mic: first words")
           lastText = text
           lastChange = System.currentTimeMillis()
         }
@@ -283,6 +322,7 @@ class Listener(private val ctx: Context) {
 
       override fun onError(error: Int) {
         Log.w("Listener", "recognition error $error (chinese=$chinese, active=$active)")
+        VoiceLog.add("mic: error $error (active=$active, retries=$retries, so far \"$lastText\")")
         if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) {
           // The speech service went away: make a fresh recognizer next time.
           rec?.destroy()
@@ -313,11 +353,11 @@ class Listener(private val ctx: Context) {
         )
       }
 
-      override fun onReadyForSpeech(params: Bundle?) {}
-      override fun onBeginningOfSpeech() {}
+      override fun onReadyForSpeech(params: Bundle?) = VoiceLog.add("mic: ready")
+      override fun onBeginningOfSpeech() = VoiceLog.add("mic: speech began")
       override fun onRmsChanged(rmsdB: Float) {}
       override fun onBufferReceived(buffer: ByteArray?) {}
-      override fun onEndOfSpeech() {}
+      override fun onEndOfSpeech() = VoiceLog.add("mic: speech ended")
       override fun onEvent(eventType: Int, params: Bundle?) {}
     })
     active = true
@@ -325,8 +365,12 @@ class Listener(private val ctx: Context) {
     watchForEnd(r)
   }
 
+  private fun words(t: String): Int =
+    if (Regex("[\\u4e00-\\u9fff]").containsMatchIn(t)) t.count { it in '\u4e00'..'\u9fff' } else t.split(Regex("\\s+")).count { it.isNotBlank() }
+
   /** Stops listening; keeps the recognizer (and its connection) for the next turn. */
   fun stop() {
+    if (active) VoiceLog.add("mic: stop")
     active = false
     rec?.cancel()
   }

@@ -582,6 +582,7 @@ private fun SettingsDialog(vm: ChatViewModel) {
           Text(if (vm.accel == org.laoshi.app.engine.Accel.GPU) "Run on CPU instead of GPU" else "Run on GPU")
         }
         TextButton(onClick = { vm.newChat(); vm.showBrains = false }, enabled = !vm.busy) { Text("Start a new chat (deck is kept)") }
+        VoiceLogButton()
       }
     },
     containerColor = DeepPurple,
@@ -734,4 +735,30 @@ fun CrashScreen(report: String, onContinue: () -> Unit) {
       modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
     )
   }
+}
+
+/** Settings → Voice log: the recent mic / voice / hands-free events, to copy when something doesn't work. */
+@Composable
+private fun VoiceLogButton() {
+  var open by remember { mutableStateOf(false) }
+  val ctx = LocalContext.current
+  TextButton(onClick = { open = true }) { Text("Voice log (for fixing mic problems)") }
+  if (!open) return
+  val text = remember { org.laoshi.app.speech.VoiceLog.text().ifEmpty { "Nothing yet: use the mic or hands-free first." } }
+  AlertDialog(
+    onDismissRequest = { open = false },
+    confirmButton = {
+      TextButton(onClick = {
+        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+          .setPrimaryClip(ClipData.newPlainText("Laoshi voice log", "Laoshi ${org.laoshi.app.BuildConfig.VERSION_NAME}\n$text"))
+        Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+      }) { Text("Copy") }
+    },
+    dismissButton = { TextButton(onClick = { open = false }) { Text("Close") } },
+    title = { Text("Voice log") },
+    text = {
+      Text(text, fontSize = 11.sp, lineHeight = 14.sp, color = Color(0xFFD1C4E9), modifier = Modifier.verticalScroll(rememberScrollState()))
+    },
+    containerColor = DeepPurple,
+  )
 }

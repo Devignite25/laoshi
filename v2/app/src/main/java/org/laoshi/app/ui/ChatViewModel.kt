@@ -5,6 +5,7 @@ import org.laoshi.app.judge.Target
 import org.laoshi.app.judge.ToneJudge
 import org.laoshi.app.judge.Tones
 import org.laoshi.app.speech.Recorder
+import org.laoshi.app.speech.VoiceLog
 import kotlinx.coroutines.Dispatchers
 import android.util.Log
 import android.app.Application
@@ -336,7 +337,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
           // Backup: if her voice never starts (e.g. no voice installed), hands-free must not wait forever.
           if (handsFree) launch {
             kotlinx.coroutines.delay(3000)
-            if (handsFree && !talking && !listening && !busy) listenHandsFree()
+            if (handsFree && !talking && !listening && !busy) {
+              VoiceLog.add("hands-free: her voice never started, listening anyway")
+              listenHandsFree()
+            }
           }
         } else if (handsFree) listenHandsFree()
       } catch (ex: Exception) {
@@ -526,6 +530,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
   // ---------- voice ----------
 
   fun switchHandsFree(on: Boolean) {
+    VoiceLog.add("hands-free ${if (on) "ON" else "off"} (busy=$busy talking=$talking listening=$listening)")
     handsFree = on
     if (on && !busy && !talking && !listening) listenHandsFree()
     if (!on && listening) {
@@ -535,7 +540,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private fun listenHandsFree() {
-    if (!handsFree || phase != Phase.READY) return
+    if (!handsFree || phase != Phase.READY) {
+      VoiceLog.add("hands-free: not listening (on=$handsFree, phase=$phase)")
+      return
+    }
     startListening(onText = { send(it) }, retryOnSilence = true)
   }
 
@@ -549,7 +557,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private fun startListening(onText: (String) -> Unit, retryOnSilence: Boolean) {
-    if (listening) return
+    if (listening) {
+      VoiceLog.add("listen: already listening")
+      return
+    }
     // Mark listening *before* silencing her: stopping the voice reports "stopped talking" right away, and
     // hands-free would otherwise start a second mic at the same moment (two sessions collide: error 5).
     listening = true
@@ -559,11 +570,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
       chinese = speakChinese,
       onPartial = { heard = it },
       onResult = {
+        VoiceLog.add("listen: got \"$it\"")
         listening = false
         heard = ""
         if (it.isNotBlank()) onText(it) else if (retryOnSilence) listenHandsFree()
       },
       onError = {
+        VoiceLog.add("listen: error \"$it\" (hands-free=$retryOnSilence)")
         listening = false
         heard = it
         if (retryOnSilence && it == "Didn't catch that") {
@@ -586,6 +599,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     speaker.onTalking = { on ->
       viewModelScope.launch {
         talking = on
+        if (!on) VoiceLog.add("she stopped talking (hands-free=$handsFree busy=$busy listening=$listening)")
         if (!on && handsFree && !busy && !listening) listenHandsFree()
       }
     }
