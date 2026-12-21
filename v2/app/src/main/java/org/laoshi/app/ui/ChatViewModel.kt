@@ -134,6 +134,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
   fun isReady(m: ModelFile) = ModelFiles.isReady(ctx, m)
 
+  fun onWifi() = ModelFiles.onWifi(ctx)
+
 
   /** Starts downloading [m] with Android's download service (Wi-Fi only unless [mobileData]). */
   fun download(m: ModelFile, mobileData: Boolean = false) {
@@ -184,8 +186,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> {
               downloads[m.name] = st.done.toFloat() / st.total
+              // Newer Android often reports a Wi-Fi-only download on mobile data as plain "pending", not "queued
+              // for Wi-Fi": treat it as waiting for Wi-Fi so the user sees why, and the mobile-data button.
+              val parked = st.status == android.app.DownloadManager.STATUS_PENDING || st.status == android.app.DownloadManager.STATUS_PAUSED
               when {
-                st.waitingForWifi -> waiting[m.name] = "Waiting for Wi-Fi"
+                st.waitingForWifi || (parked && !ModelFiles.mobileDataAllowed(ctx, m) && !ModelFiles.onWifi(ctx)) ->
+                  waiting[m.name] = "Waiting for Wi-Fi"
                 st.waitingForNetwork -> waiting[m.name] = "Waiting for a connection"
                 else -> waiting.remove(m.name)
               }

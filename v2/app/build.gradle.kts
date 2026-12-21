@@ -11,8 +11,8 @@ android {
     applicationId = "org.laoshi.app"
     minSdk = 31
     targetSdk = 37
-    versionCode = 3
-    versionName = "2.0.0-dev3"
+    versionCode = 4
+    versionName = "2.0.0-dev4"
     // Gemma's runtime (LiteRT-LM) needs 64-bit ARM; leaving out the other CPU types saves ~170 MB.
     ndk { abiFilters += listOf("arm64-v8a") }
   }

@@ -700,7 +700,17 @@ private fun ToneJudgeCard(vm: ChatViewModel) {
         if (wait == "Waiting for Wi-Fi") TextButton(onClick = { vm.download(m, mobileData = true) }) { Text("Use mobile data instead") }
       }
       vm.judge.installed() -> Text("✓ Installed", color = Orange)
-      else -> Button(onClick = { vm.download(m) }) { Text("Download (Wi-Fi)") }
+      vm.onWifi() -> Button(onClick = { vm.download(m) }) { Text("Download") }
+      else -> {
+        Text("You're not on Wi-Fi right now.", color = Color(0xFFD1C4E9), fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(onClick = { vm.download(m, mobileData = true) }) { Text("Use mobile data") }
+          OutlinedButton(onClick = { vm.download(m) }) { Text("Wait for Wi-Fi") }
+        }
+      }
+    }
+    if (vm.downloadNote.isNotEmpty() && (vm.downloadNote.contains(m.label) || vm.downloadNote.contains("tone judge"))) {
+      Text(vm.downloadNote, color = Orange, fontSize = 13.sp)
     }
   }
 }
