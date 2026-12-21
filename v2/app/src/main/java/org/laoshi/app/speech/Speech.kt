@@ -263,6 +263,8 @@ class Listener(private val ctx: Context) {
   private val quietMs = 1500L
   private val maxMs = 20_000L
   private var lastText = ""
+  /** Loudest mic level this turn (dB as the recognizer reports it, about -2 silent to 10 loud): tells "heard nothing" from "mic dead". */
+  private var peakRms = -100f
   private var lastChange = 0L
   private var startedAt = 0L
   private var endpoint: Runnable? = null
@@ -295,6 +297,7 @@ class Listener(private val ctx: Context) {
 
   private fun listen(r: SpeechRecognizer, chinese: Boolean, onPartial: (String) -> Unit, onResult: (String) -> Unit, onError: (String) -> Unit) {
     lastText = ""
+    peakRms = -100f
     lastChange = System.currentTimeMillis()
     startedAt = lastChange
     r.setRecognitionListener(object : RecognitionListener {
@@ -305,7 +308,7 @@ class Listener(private val ctx: Context) {
         // The offline recognizer's final answer is sometimes shorter than what it showed live (whole words
         // dropped): keep the live text then, since that's what the learner saw and checked.
         val chosen = if (words(lastText) > words(text)) lastText else text
-        VoiceLog.add("mic: final \"$text\", live \"$lastText\" → using \"$chosen\"")
+        VoiceLog.add("mic: final \"$text\", live \"$lastText\" → using \"$chosen\" (loudest ${"%.1f".format(peakRms)} dB)")
         onResult(chosen)
       }
 
@@ -322,7 +325,7 @@ class Listener(private val ctx: Context) {
 
       override fun onError(error: Int) {
         Log.w("Listener", "recognition error $error (chinese=$chinese, active=$active)")
-        VoiceLog.add("mic: error $error (active=$active, retries=$retries, so far \"$lastText\")")
+        VoiceLog.add("mic: error $error (active=$active, retries=$retries, loudest ${"%.1f".format(peakRms)} dB, so far \"$lastText\")")
         if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) {
           // The speech service went away: make a fresh recognizer next time.
           rec?.destroy()
@@ -355,7 +358,7 @@ class Listener(private val ctx: Context) {
 
       override fun onReadyForSpeech(params: Bundle?) = VoiceLog.add("mic: ready")
       override fun onBeginningOfSpeech() = VoiceLog.add("mic: speech began")
-      override fun onRmsChanged(rmsdB: Float) {}
+      override fun onRmsChanged(rmsdB: Float) { if (rmsdB > peakRms) peakRms = rmsdB }
       override fun onBufferReceived(buffer: ByteArray?) {}
       override fun onEndOfSpeech() = VoiceLog.add("mic: speech ended")
       override fun onEvent(eventType: Int, params: Bundle?) {}
