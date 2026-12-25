@@ -4,7 +4,9 @@ import org.laoshi.app.judge.Judgement
 import org.laoshi.app.judge.Target
 import org.laoshi.app.judge.ToneJudge
 import org.laoshi.app.judge.Tones
-import org.laoshi.app.speech.Recorder
+import org.laoshi.app.judge.Verdict
+import org.laoshi.app.speech.Ears
+import org.laoshi.app.speech.Mic
 import org.laoshi.app.speech.VoiceLog
 import kotlinx.coroutines.Dispatchers
 import android.util.Log
@@ -29,7 +31,6 @@ import kotlinx.coroutines.launch
 import org.laoshi.app.engine.Accel
 import org.laoshi.app.engine.GemmaEngine
 import org.laoshi.app.models.ModelFiles
-import org.laoshi.app.speech.Listener
 import org.laoshi.app.speech.Speaker
 
 const val TUTOR_PROMPT = """You are Laoshi, a friendly Mandarin Chinese tutor. Your student speaks English and is a beginner.
@@ -37,7 +38,8 @@ Answer exactly what the student asks. Keep it short, like a text message.
 Write each Chinese word or phrase you teach in this exact format: «characters|pinyin with tone marks|English meaning», for example «谢谢|xièxie|thank you». At most two per reply.
 When asked how to say something, give the phrase people really use, including compliments, slang and casual speech.
 If the student writes Chinese, reply to what they said, and gently fix any mistake in their words or grammar.
-You cannot hear the student. Spoken words reach you as speech-to-text, which corrects mistakes automatically, so never say their pronunciation or tones were right or wrong. For pronunciation, explain the tones and tell them to tap the card to listen and repeat."""
+You cannot hear the student. Spoken words reach you as speech-to-text, which guesses what they meant, so never say their pronunciation or tones were right or wrong, and never quote back how they "said" something.
+When a message carries a pronunciation checker report, trust it completely: praise what was right, and for each mistake give one short, concrete tip (how the tone moves, or how to shape the sound). Never invent mistakes or new phrases. Then tell them to tap 🎤 Say it to try again."""
 
 const val GREETING = "«你好！|nǐ hǎo!|hello!» I'm Laoshi. What would you like to learn to say today?"
 
@@ -51,6 +53,8 @@ val EXAMPLES = listOf(
     "Say «你好，帅哥！|nǐ hǎo, shuàigē!|hello, handsome!» People really say 帅哥, even to waiters. For a woman: «你好，美女！|nǐ hǎo, měinǚ!|hello, beautiful!»",
   "Help me practise saying 「谢谢」" to
     "«谢谢|xièxie|thank you» is xiè, 4th tone, falling sharply like a firm \"No!\", then a short, light xie with no tone. Tap the card to hear it and copy the fall a few times.",
+  "I tried to say «谢谢» out loud. The pronunciation checker, which hears my real sounds, reports: 谢 xiè: right sound, wrong tone (I said a 2nd tone (rising); it's a 4th tone (falling)) · 谢 xie ✓. 1 of 2 right. Coach me briefly using only this report." to
+    "So close! The sounds are right. Your first 谢 rose like a question: make it fall sharply, like a firm \"No!\". «谢谢|xièxie|thank you». Tap 🎤 Say it and try again.",
   "what does 便宜 mean" to
     "«便宜|piányi|cheap». At a market you can ask: «能便宜一点吗？|néng piányi yìdiǎn ma?|Can you make it a bit cheaper?»",
 )
@@ -78,9 +82,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
   private val prefs = ctx.getSharedPreferences("laoshi", 0)
   private val store = Store(ctx)
   val speaker = Speaker(ctx)
-  val listener = Listener(ctx)
+  /** Turns what you say into text (SenseVoice, on the phone). */
+  val ears = Ears(ctx)
   val judge = ToneJudge(ctx)
-  private val recorder = Recorder()
+  /** The one microphone: chat turns, hands-free and practice tries all record through it. */
+  private val mic = Mic(ctx)
   private var engine: GemmaEngine? = null
   private val engineLock = Mutex() // one Gemma job at a time: a reply or a side question
   private var job: Job? = null
@@ -115,7 +121,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
   var autoSpeak by mutableStateOf(true)
   var listening by mutableStateOf(false)
   var heard by mutableStateOf("")
-  var speakChinese by mutableStateOf(false)
   var showBrains by mutableStateOf(false)
   var handsFree by mutableStateOf(false)
     private set
@@ -176,6 +181,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 downloadNote = "The tone judge is ready: tap 🎤 Say it on any phrase."
                 if (trial?.stage == TrialStage.FAILED) trial = trial?.copy(note = "The tone judge is ready. Tap Try again.")
               }
+              else if (m == ModelFiles.EARS) downloadNote = "Laoshi's ears are ready: tap 🎤 and talk, in English, Chinese or both."
               else if (phase == Phase.NEED_MODEL) use(m) // first brain: start it; otherwise the user picks
               else downloadNote = "${m.label} is ready. Tap Use to switch."
             }
@@ -280,6 +286,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     if (busy) return
     messages.clear()
     translations.clear()
+    practising = null
     add(false, GREETING)
     saveChat()
     val e = engine ?: return
@@ -465,6 +472,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private set
   private var trialJob: Job? = null
   private var freeJudge: Job? = null
+  /** The phrase you last tried to say. It stays after the try card is closed: you often keep practising it by voice. */
+  private var practising: String? = null
 
   /** Starts a try at saying [zh] (the mic must already be allowed). */
   fun tryPhrase(zh: String, en: String = "") {
@@ -474,30 +483,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     trialJob?.cancel()
-    recorder.stop()
     if (!judge.installed()) {
       trial = Trial(zh, en, targets, TrialStage.FAILED, note = "The tone judge isn't installed on this phone yet.")
       return
     }
     // One thing at a time on the mic and speaker.
     if (handsFree) switchHandsFree(false)
-    if (listening) {
-      listener.stop()
-      listening = false
-    }
+    stopListening()
     speaker.stop()
     freeJudge?.cancel()
+    practising = zh
     trial = Trial(zh, en, targets, TrialStage.LISTENING)
     trialJob = viewModelScope.launch {
       try {
         kotlinx.coroutines.delay(150) // let the speaker go quiet so it isn't recorded
-        val audio = recorder.record(onLevel = { micLevel = it })
+        val audio = mic.record(maxSeconds = 8f, waitSeconds = 6f, endSilence = 1.0f, onLevel = { micLevel = it })
         if (audio == null) {
           trial = trial?.copy(stage = TrialStage.FAILED, note = "I didn't hear anything. Tap Try again, then say it.")
           return@launch
         }
         trial = trial?.copy(stage = TrialStage.JUDGING, audio = audio)
         val r = judge.judge(audio, zh)
+        VoiceLog.add("judge: Say-it try at 「$zh」: ${r.right} of ${r.marks.size} right, heard " + r.heard.joinToString(" ") { (sd, t) -> "$sd$t" })
         trial = trial?.copy(stage = TrialStage.DONE, result = r)
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -507,36 +514,142 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
       } finally {
         micLevel = 0f
         // The judge holds ~600 MB: let it go after two quiet minutes (it reloads in ~2 s).
-        freeJudge?.cancel()
-        freeJudge = viewModelScope.launch(Dispatchers.Default) {
-          kotlinx.coroutines.delay(120_000)
-          judge.close()
-        }
+        releaseJudgeLater()
       }
     }
   }
 
   /** Done talking: judge what was recorded so far. */
-  fun finishTry() = recorder.stop()
+  fun finishTry() = mic.finish()
 
   fun closeTrial() {
     trialJob?.cancel()
-    recorder.stop()
     trial = null
   }
 
-  fun playMine() = trial?.audio?.let { Recorder.play(it) }
+  fun playMine() = trial?.audio?.let { Mic.play(it) }
 
-  // ---------- voice ----------
+  // ---------- spoken tries in the chat: the tone judge, not the speech-to-text, says how it went ----------
+
+  /**
+   * A spoken turn. Speech-to-text writes what you most likely *meant*, so a learner's try at a phrase comes out
+   * as nonsense ("Nhao may you") or as the perfect phrase, and she'd coach from that. So when her last message
+   * taught a phrase and the tone judge hears that you were trying to say it, the judge grades the try (colored
+   * card), your bubble shows the sounds you really made, and she coaches from the judge's report. Anything else
+   * goes to her as ordinary chat ([plain]).
+   */
+  private fun voiceTurn(text: String, audio: FloatArray, plain: (String) -> Unit) {
+    // What you might be practising: the try card's phrase, the phrase you last tried (the card may be closed),
+    // then phrases from her last six messages (she doesn't repeat the card every time), newest first.
+    val taught = (listOfNotNull(trial?.zh, practising) + messages.filter { !it.fromUser }.takeLast(6).reversed()
+      .flatMap { Chinese.phrases(it.text).map { p -> p.zh } }).distinct().take(4)
+    if (taught.isEmpty() || !judge.installed()) return plain(text)
+    viewModelScope.launch {
+      heard = "Checking how you said it…"
+      val best = try {
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+          // The phrase whose letters are closest to what was heard. (Counting sounds right instead favours short
+          // phrases: 好 is "1 of 1 right" inside almost any try at 我叫王小明.)
+          taught.map { zh -> zh to judge.judge(audio, zh) }
+            .maxByOrNull { (zh, r) -> maxOf(lettersLike(text, zh), lettersLike(heardLetters(r), zh)) }
+        }
+      } catch (e: Throwable) {
+        VoiceLog.add("judge: failed on a chat try: ${e.message}")
+        null
+      } finally {
+        heard = ""
+        releaseJudgeLater()
+      }
+      val (zh, r) = best ?: return@launch plain(text)
+      // Is this a try at the phrase? Two signs, either is enough:
+      //  - the ears, which spell a learner's try like pinyin ("Wo Jiao, Wang Xiaomin" for 我叫王小明), wrote
+      //    something close to the phrase's letters (on real tries 0.47–0.89; English questions 0.29 at most);
+      //  - the sounds the judge heard, tones ignored, are close to the phrase's (tries 0.38–0.82, English 0.23
+      //    at most), or both letter scores are middling together (a weak try: ears 0.35, judge 0.38);
+      //  - the judge heard a good part of the phrase, and not much else.
+      val matched = r.marks.count { it.verdict != Verdict.MISSED }
+      val recall = matched.toFloat() / r.marks.size
+      val precision = if (r.heard.isEmpty()) 0f else matched.toFloat() / r.heard.size
+      val letters = lettersLike(text, zh)
+      val heardLike = lettersLike(heardLetters(r), zh)
+      val isTry = letters >= 0.45f || heardLike >= 0.45f || (letters + heardLike) / 2 >= 0.33f ||
+        (recall >= 0.4f && precision >= 0.4f)
+      VoiceLog.add("judge: heard " + r.heard.joinToString(" ") { (sd, t) -> "$sd$t" } + ", ${r.right} of ${r.marks.size} right")
+      VoiceLog.add("judge: chat turn vs 「$zh」 letters %.2f heard-letters %.2f recall %.2f precision %.2f → %s (ears: \"$text\")".format(letters, heardLike, recall, precision, if (isTry) "a try" else "chat"))
+      if (!isTry) return@launch plain(text)
+      practising = zh
+      val en = messages.asReversed().firstNotNullOfOrNull { m -> Chinese.phrases(m.text).firstOrNull { it.zh == zh }?.en }.orEmpty()
+      trial = Trial(zh, en, r.marks.map { it.target }, TrialStage.DONE, result = r, audio = audio)
+      val said = r.heard.joinToString(" ") { (s, t) -> Tones.marked(s, t) }.ifEmpty { "(nothing clear)" }
+      send(judgeReport(zh, r), shown = "🎤 $said")
+    }
+  }
+
+  /**
+   * How close the ears' text is to the phrase, letter by letter, tones ignored (0..1). Chinese characters in the
+   * text count by their pinyin. A learner's try comes out of the ears spelled like pinyin, an English question doesn't.
+   */
+  private fun lettersLike(text: String, zh: String): Float {
+    fun letters(t: String) = buildString {
+      for (part in Regex("[\\u4e00-\\u9fff]+|[^\\u4e00-\\u9fff]+").findAll(t)) {
+        val v = part.value
+        if (Chinese.hasChinese(v)) Tones.targets(v).forEach { append(it.sound) }
+        else append(v.lowercase().replace('ü', 'v').filter { it in 'a'..'z' })
+      }
+    }
+    val a = letters(text)
+    val b = letters(zh)
+    if (a.isEmpty() || b.isEmpty()) return 0f
+    val d = IntArray(b.length + 1) { it }
+    for (i in 1..a.length) {
+      var prev = d[0]
+      d[0] = i
+      for (j in 1..b.length) {
+        val keep = d[j]
+        d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+        prev = keep
+      }
+    }
+    return 1f - d[b.length].toFloat() / maxOf(a.length, b.length)
+  }
+
+  /** The sounds the judge heard, as plain letters ("wojiaozhao…"), to compare like the ears' text. */
+  private fun heardLetters(r: Judgement) = r.heard.joinToString("") { (sd, _) -> sd }
+
+
+  /** The judge's findings in words Gemma can coach from. */
+  private fun judgeReport(zh: String, r: Judgement): String {
+    val parts = r.marks.joinToString(" · ") { mk ->
+      val want = Tones.marked(mk.target.sound, mk.target.tone)
+      when (mk.verdict) {
+        Verdict.RIGHT -> "${mk.target.zh} $want ✓"
+        Verdict.TONE -> "${mk.target.zh} $want: right sound, wrong tone (I said a ${Tones.toneName(mk.heardTone ?: 5)}; it's a ${Tones.toneName(mk.target.tone)})"
+        Verdict.MISSED -> "${mk.target.zh} $want: not right" + (mk.heardSound?.let { s -> " (sounded like ${Tones.marked(s, mk.heardTone ?: 5)})" } ?: " (not heard)")
+      }
+    }
+    return "I tried to say «$zh» out loud. The pronunciation checker, which hears my real sounds, reports: $parts. " +
+      "${r.right} of ${r.marks.size} right. Coach me briefly using only this report."
+  }
+
+  /** The judge holds ~600 MB: let it go after two quiet minutes (it reloads in ~2 s). */
+  private fun releaseJudgeLater() {
+    freeJudge?.cancel()
+    freeJudge = viewModelScope.launch(Dispatchers.Default) {
+      kotlinx.coroutines.delay(120_000)
+      judge.close()
+    }
+  }
+
+  // ---------- listening: our own mic + Laoshi's ears (no language switch, nothing leaves the phone) ----------
+
+  private var listenJob: Job? = null
+  private var freeEars: Job? = null
 
   fun switchHandsFree(on: Boolean) {
     VoiceLog.add("hands-free ${if (on) "ON" else "off"} (busy=$busy talking=$talking listening=$listening)")
     handsFree = on
     if (on && !busy && !talking && !listening) listenHandsFree()
-    if (!on && listening) {
-      listener.stop()
-      listening = false
-    }
+    if (!on) stopListening()
   }
 
   private fun listenHandsFree() {
@@ -544,53 +657,104 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
       VoiceLog.add("hands-free: not listening (on=$handsFree, phase=$phase)")
       return
     }
-    startListening(onText = { send(it) }, retryOnSilence = true)
+    startListening(onText = { send(it) }, handsFreeTurn = true)
   }
 
-  /** Mic tap: start listening, or, while listening, finish now and send what was heard. */
+  /** Mic tap: start listening, or, while listening, end the turn now and send what was said. */
   fun toggleListening(onText: (String) -> Unit) {
     if (listening) {
-      listener.finish()
+      VoiceLog.add("mic: tapped to finish")
+      mic.finish()
       return
     }
-    startListening(onText, retryOnSilence = false)
+    startListening(onText, handsFreeTurn = false)
   }
 
-  private fun startListening(onText: (String) -> Unit, retryOnSilence: Boolean) {
+  /** Closes the mic and drops whatever was being said. */
+  private fun stopListening() {
+    listenJob?.cancel()
+    listenJob = null
+    listening = false
+    heard = ""
+  }
+
+  private fun startListening(onText: (String) -> Unit, handsFreeTurn: Boolean) {
     if (listening) {
       VoiceLog.add("listen: already listening")
       return
     }
-    // Mark listening *before* silencing her: stopping the voice reports "stopped talking" right away, and
-    // hands-free would otherwise start a second mic at the same moment (two sessions collide: error 5).
+    if (!ears.installed()) {
+      if (handsFreeTurn) handsFree = false
+      heard = "Laoshi needs her ears first: Settings → Listening → Download (239 MB, once)."
+      showBrains = true
+      return
+    }
+    if (trial?.stage == TrialStage.LISTENING) closeTrial() // one thing on the mic at a time
+    // Mark listening *before* silencing her: stopping the voice reports "stopped talking", and hands-free
+    // would otherwise start a second turn at the same moment.
     listening = true
     heard = ""
     speaker.stop()
-    listener.start(
-      chinese = speakChinese,
-      onPartial = { heard = it },
-      onResult = {
-        VoiceLog.add("listen: got \"$it\"")
+    freeEars?.cancel()
+    listenJob = viewModelScope.launch {
+      var live: Job? = null
+      try {
+        launch(Dispatchers.Default) { runCatching { ears.warm() } } // load the ears while you talk
+        // Let her voice die away first so the mic doesn't hear her.
+        kotlinx.coroutines.delay(if (handsFreeTurn) 400 else 100)
+        val audio = mic.record(
+          waitSeconds = if (handsFreeTurn) 30f else 8f,
+          endSilence = 1.8f, // learners pause to think; a tap ends the turn sooner
+          onLevel = { micLevel = it },
+          onSoFar = { soFar ->
+            // Live text: re-read what's been said so far, one pass at a time.
+            if (live?.isActive != true) live = launch(Dispatchers.Default) {
+              val t = runCatching { ears.transcribe(soFar) }.getOrDefault("")
+              if (listening && t.isNotBlank()) heard = t
+            }
+          },
+        )
+        live?.cancel()
+        if (audio == null) {
+          listening = false
+          if (handsFreeTurn) {
+            heard = ""
+            listenHandsFree() // nobody spoke: keep waiting
+          } else {
+            heard = "I didn't hear anything. Tap 🎤, then talk."
+          }
+          return@launch
+        }
+        // A cough or a breath can come back as just "." : that's nothing said, not a message.
+        val text = kotlinx.coroutines.withContext(Dispatchers.Default) { ears.transcribe(audio) }
+          .takeIf { t -> t.any { it.isLetterOrDigit() } }.orEmpty()
         listening = false
         heard = ""
-        if (it.isNotBlank()) onText(it) else if (retryOnSilence) listenHandsFree()
-      },
-      onError = {
-        VoiceLog.add("listen: error \"$it\" (hands-free=$retryOnSilence)")
-        listening = false
-        heard = it
-        if (retryOnSilence && it == "Didn't catch that") {
-          heard = ""
-          viewModelScope.launch {
-            kotlinx.coroutines.delay(300)
-            if (!listening && !busy && !talking) listenHandsFree()
-          }
-        } else if (retryOnSilence) {
-          handsFree = false // a real problem: stop the loop and show it, rather than "starting the mic…" forever
-          heard = "Hands-free stopped: $it"
+        VoiceLog.add("listen: got \"$text\"")
+        when {
+          text.isNotBlank() -> voiceTurn(text, audio, onText)
+          handsFreeTurn -> listenHandsFree()
+          else -> heard = "I couldn't make that out. Tap 🎤 and try again."
         }
-      },
-    )
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        Log.e("Laoshi", "listening failed", e)
+        VoiceLog.add("listen: failed: ${e.message ?: e.javaClass.simpleName}")
+        listening = false
+        heard = "Mic problem: ${e.message ?: e.javaClass.simpleName}"
+        if (handsFreeTurn) handsFree = false // a real problem: stop the loop and show it
+      } finally {
+        live?.cancel()
+        micLevel = 0f
+        // The ears hold a few hundred MB: let them go after five quiet minutes (they reload in ~2 s).
+        freeEars?.cancel()
+        freeEars = viewModelScope.launch(Dispatchers.Default) {
+          kotlinx.coroutines.delay(300_000)
+          if (!listening) ears.close()
+        }
+      }
+    }
   }
 
   // Runs last, after every property above exists: startup work touches many of them (a field declared below an
@@ -617,9 +781,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   override fun onCleared() {
-    recorder.stop()
+    listenJob?.cancel()
+    trialJob?.cancel()
+    mic.finish()
     judge.close()
-    listener.shutdown()
+    ears.close()
     speaker.shutdown()
     engine?.close()
   }

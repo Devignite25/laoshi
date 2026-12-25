@@ -288,25 +288,28 @@ private fun ChatScreen(vm: ChatViewModel, withMic: (() -> Unit) -> Unit) {
     vm.trial?.let { TrialPanel(vm, it, again = { withMic { vm.tryPhrase(it.zh, it.en) } }) }
     IdeasRow(vm)
     if (vm.listening || vm.heard.isNotEmpty() || vm.handsFree) {
-      Text(
-        when {
-          vm.listening -> if (vm.handsFree) "Listening… just talk  ${vm.heard}" else "Listening… ${vm.heard}"
-          vm.heard.isNotEmpty() -> vm.heard
-          vm.busy -> "Hands-free · she's thinking"
-          vm.talking -> "Hands-free · she's talking, then it's your turn"
-          else -> "Hands-free · starting the mic…"
-        },
-        color = Orange, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-          .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
-      )
+      Column(
+        Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+          .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+      ) {
+        Text(
+          when {
+            vm.listening && vm.heard.isNotEmpty() -> vm.heard
+            vm.listening -> if (vm.handsFree) "Listening… just talk (English, 中文 or both)" else "Listening… tap 🎤 when you're done"
+            vm.heard.isNotEmpty() -> vm.heard
+            vm.busy -> "Hands-free · she's thinking"
+            vm.talking -> "Hands-free · she's talking, then it's your turn"
+            else -> "Hands-free · starting the mic…"
+          },
+          color = Orange,
+        )
+        // How loud the mic hears you: if this bar doesn't move when you talk, the mic isn't getting your voice.
+        if (vm.listening) {
+          LinearProgressIndicator(progress = { vm.micLevel }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = Orange)
+        }
+      }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      FilterChip(
-        selected = vm.speakChinese,
-        onClick = { vm.speakChinese = !vm.speakChinese },
-        label = { Text(if (vm.speakChinese) "I speak 中文" else "I speak EN") },
-      )
-      Spacer(Modifier.size(6.dp))
       FilterChip(
         selected = vm.handsFree,
         onClick = { if (vm.handsFree) vm.switchHandsFree(false) else withMic { vm.switchHandsFree(true) } },
@@ -573,9 +576,13 @@ private fun SettingsDialog(vm: ChatViewModel) {
         Spacer(Modifier.height(6.dp))
         BrainList(vm)
         Spacer(Modifier.height(12.dp))
+        Text("Listening", color = Color.White, fontSize = 16.sp)
+        Spacer(Modifier.height(6.dp))
+        ModelCard(vm, ModelFiles.EARS, vm.ears.installed(), "ears")
+        Spacer(Modifier.height(12.dp))
         Text("Pronunciation", color = Color.White, fontSize = 16.sp)
         Spacer(Modifier.height(6.dp))
-        ToneJudgeCard(vm)
+        ModelCard(vm, ModelFiles.TONE, vm.judge.installed(), "tone judge")
         Spacer(Modifier.height(8.dp))
         Text("Downloads keep going while you chat.", fontSize = 13.sp, color = Color(0xFFD1C4E9))
         TextButton(onClick = { vm.switchAccel(); vm.showBrains = false }, enabled = !vm.busy) {
@@ -659,7 +666,7 @@ private fun TrialPanel(vm: ChatViewModel, t: Trial, again: () -> Unit) {
       }
       TrialStage.FAILED -> {
         Text(t.note, color = Color(0xFFFFCC80), fontSize = 14.sp)
-        if (!vm.judge.installed()) ToneJudgeCard(vm)
+        if (!vm.judge.installed()) ModelCard(vm, ModelFiles.TONE, false, "tone judge")
       }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -675,10 +682,9 @@ private fun TrialPanel(vm: ChatViewModel, t: Trial, again: () -> Unit) {
   }
 }
 
-/** The tone judge download: status, progress, and the button. */
+/** A model download (the ears, the tone judge): status, progress, and the button. [noteWord] picks out its notes. */
 @Composable
-private fun ToneJudgeCard(vm: ChatViewModel) {
-  val m = ModelFiles.TONE
+private fun ModelCard(vm: ChatViewModel, m: org.laoshi.app.models.ModelFile, installed: Boolean, noteWord: String) {
   val dl = vm.downloads[m.name]
   val wait = vm.waiting[m.name]
   Column(Modifier.fillMaxWidth().background(Color(0xFF341A63), RoundedCornerShape(12.dp)).padding(12.dp)) {
@@ -700,7 +706,7 @@ private fun ToneJudgeCard(vm: ChatViewModel) {
         }
         if (wait == "Waiting for Wi-Fi") TextButton(onClick = { vm.download(m, mobileData = true) }) { Text("Use mobile data instead") }
       }
-      vm.judge.installed() -> Text("✓ Installed", color = Orange)
+      installed -> Text("✓ Installed", color = Orange)
       vm.onWifi() -> Button(onClick = { vm.download(m) }) { Text("Download") }
       else -> {
         Text("You're not on Wi-Fi right now.", color = Color(0xFFD1C4E9), fontSize = 13.sp)
@@ -710,7 +716,7 @@ private fun ToneJudgeCard(vm: ChatViewModel) {
         }
       }
     }
-    if (vm.downloadNote.isNotEmpty() && (vm.downloadNote.contains(m.label) || vm.downloadNote.contains("tone judge"))) {
+    if (vm.downloadNote.isNotEmpty() && (vm.downloadNote.contains(m.label) || vm.downloadNote.contains(noteWord))) {
       Text(vm.downloadNote, color = Orange, fontSize = 13.sp)
     }
   }

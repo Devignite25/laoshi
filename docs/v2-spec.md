@@ -47,6 +47,11 @@ any server we run.
 - **Decided 2026-12-20 after on-phone tests:** only four pieces: Gemma 4, the phone's own speech-to-text and text-to-speech,
   and our tone model. Qwen3-TTS, Kokoro and OpenRouter are dropped from 2.0 (their test notes stay in training/ in case a
   later release wants them).
+- **Changed 2026-12-22: listening is our own.** Android's `SpeechRecognizer` was dropped: one language at a time, its own
+  timeouts (5 s to start, short pauses end the turn), a black box we couldn't debug, and it needs Google's speech packs.
+  Now one mic (`speech/Mic.kt`, Silero VAD decides when you start and stop: 8 s to start, 1.8 s quiet ends the turn, a tap
+  ends it now) feeds SenseVoice (`speech/Ears.kt`). SenseVoice's model weights are under FunASR's model license (check
+  before F-Droid); sherpa-onnx is Apache-2.0, Silero VAD MIT.
 - **Built on Google AI Edge Gallery's engine code** (Apache-2.0, github.com/google-ai-edge/gallery): we lift its LiteRT-LM
   model wrapper, model downloader and audio handling, with credit. We do **not** fork the app: no Firebase, no Google
   sign-in, no Google branding. Its "XR Language Teacher" (teacher personas, vocab cards, speech matching) is worth studying.
@@ -56,7 +61,7 @@ any server we run.
 | Job | What | Size on phone | Notes |
 |---|---|---|---|
 | Brain | Gemma 4 E2B (LiteRT-LM, `litert-community/gemma-4-E2B-it-litert-lm`) | 2.6 GB | Apache-2.0. Runs on GPU or CPU. Thinking mode off. |
-| Speech → text | Android `SpeechRecognizer`, on-device mode | 0 (built in) | Understands you; it guesses what you *meant*, so it never judges pronunciation. |
+| Speech → text | SenseVoice Small (FunASR, int8, via sherpa-onnx) + Silero VAD | 239 MB (+0.6 MB VAD in the app) | Hears English and Mandarin mixed in one sentence, no language switch. Our own mic and turn rules. Like any STT it writes what you *meant*, so it never judges pronunciation. |
 | Voice | Android `TextToSpeech`, Mandarin voice | 0 (built in) | Instant, works offline once the Chinese voice pack is installed. |
 | Pronunciation judge | Laoshi tone model (ours, run-a4, int8 ONNX) | 318 MB | The only thing that grades your tones and sounds. |
 

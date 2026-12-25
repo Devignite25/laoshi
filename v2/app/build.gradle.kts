@@ -11,8 +11,8 @@ android {
     applicationId = "org.laoshi.app"
     minSdk = 31
     targetSdk = 37
-    versionCode = 6
-    versionName = "2.0.0-dev6"
+    versionCode = 8
+    versionName = "2.0.0-dev8"
     // Gemma's runtime (LiteRT-LM) needs 64-bit ARM; leaving out the other CPU types saves ~170 MB.
     ndk { abiFilters += listOf("arm64-v8a") }
   }
@@ -31,7 +31,13 @@ android {
     compose = true
     buildConfig = true
   }
-  packaging { jniLibs { pickFirsts.add("**/liblitertlm_jni.so") } }
+  packaging {
+    jniLibs {
+      pickFirsts.add("**/liblitertlm_jni.so")
+      // Only arm64 ships (abiFilters); sherpa-onnx's x86 build still carries its own ONNX Runtime, which clashes in the merge.
+      excludes.add("lib/x86/libonnxruntime.so")
+    }
+  }
 }
 
 kotlin {
@@ -60,4 +66,8 @@ dependencies {
   implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
   // Runs our tone model (MIT).
   implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+  // Speech-to-text (SenseVoice) and the speech detector (Silero VAD): sherpa-onnx v2.0.4, Apache-2.0, from
+  // github.com/k2-fsa/sherpa-onnx/releases (sha256 0a8a733a…3975087). This build has ONNX Runtime linked inside, so it
+  // can't clash with the tone judge's own ONNX Runtime above.
+  implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 }
