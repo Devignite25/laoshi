@@ -24,3 +24,5 @@ __pycache__/
 app/libs/*.aar
 # The speech detector (Silero VAD, 0.6 MB, MIT) ships inside the app.
 !v2/app/src/main/assets/ears/silero_vad.onnx
+# The app's own code folder named "models" (the download list), not AI model files.
+!v2/app/src/main/java/org/laoshi/app/models/
