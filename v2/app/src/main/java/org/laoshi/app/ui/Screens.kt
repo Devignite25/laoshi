@@ -220,7 +220,15 @@ fun BrainList(vm: ChatViewModel) {
             Spacer(Modifier.size(8.dp))
             TextButton(onClick = { vm.deleteModel(m) }) { Text("Delete") }
           }
-          else -> Button(onClick = { vm.download(m) }) { Text("Download (Wi-Fi)") }
+          else -> {
+            val short = vm.spaceShort(m)
+            Text(
+            if (short > 0) "Needs ${ModelFiles.size(m.sizeBytes)}, your phone has ${ModelFiles.size(vm.freeSpace())} free: free up ${ModelFiles.size(short)} more first (Android Settings → Storage)."
+            else "Needs ${ModelFiles.size(m.sizeBytes)} · ${ModelFiles.size(vm.freeSpace())} free on this phone",
+            color = if (short > 0) Orange else Color(0xFFD1C4E9), fontSize = 13.sp,
+          )
+            Button(onClick = { vm.download(m) }) { Text("Download (Wi-Fi)") }
+          }
         }
       }
     }
@@ -707,12 +715,20 @@ private fun ModelCard(vm: ChatViewModel, m: org.laoshi.app.models.ModelFile, ins
         if (wait == "Waiting for Wi-Fi") TextButton(onClick = { vm.download(m, mobileData = true) }) { Text("Use mobile data instead") }
       }
       installed -> Text("✓ Installed", color = Orange)
-      vm.onWifi() -> Button(onClick = { vm.download(m) }) { Text("Download") }
       else -> {
-        Text("You're not on Wi-Fi right now.", color = Color(0xFFD1C4E9), fontSize = 13.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(onClick = { vm.download(m, mobileData = true) }) { Text("Use mobile data") }
-          OutlinedButton(onClick = { vm.download(m) }) { Text("Wait for Wi-Fi") }
+        val short = vm.spaceShort(m)
+        Text(
+            if (short > 0) "Needs ${ModelFiles.size(m.sizeBytes)}, your phone has ${ModelFiles.size(vm.freeSpace())} free: free up ${ModelFiles.size(short)} more first (Android Settings → Storage)."
+            else "Needs ${ModelFiles.size(m.sizeBytes)} · ${ModelFiles.size(vm.freeSpace())} free on this phone",
+            color = if (short > 0) Orange else Color(0xFFD1C4E9), fontSize = 13.sp,
+          )
+        if (vm.onWifi()) Button(onClick = { vm.download(m) }) { Text("Download") }
+        else {
+          Text("You're not on Wi-Fi right now.", color = Color(0xFFD1C4E9), fontSize = 13.sp)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.download(m, mobileData = true) }) { Text("Use mobile data") }
+            OutlinedButton(onClick = { vm.download(m) }) { Text("Wait for Wi-Fi") }
+          }
         }
       }
     }

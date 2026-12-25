@@ -142,9 +142,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
   fun onWifi() = ModelFiles.onWifi(ctx)
 
+  /** Bytes the phone must free before [m] fits (0: it fits), and the free space now. */
+  fun spaceShort(m: ModelFile) = ModelFiles.spaceShort(ctx, m)
+  fun freeSpace() = ModelFiles.freeBytes(ctx)
+
 
   /** Starts downloading [m] with Android's download service (Wi-Fi only unless [mobileData]). */
   fun download(m: ModelFile, mobileData: Boolean = false) {
+    val short = ModelFiles.spaceShort(ctx, m)
+    if (short > 0) {
+      downloadNote = "Not enough space for ${m.label}: it needs ${ModelFiles.size(m.sizeBytes)} and your phone has " +
+        "${ModelFiles.size(ModelFiles.freeBytes(ctx))} free. Free up ${ModelFiles.size(short)} more (Android Settings → " +
+        "Storage: delete videos, photos you've backed up, or apps you don't use), then tap Download again."
+      VoiceLog.add("download: ${m.name} needs ${m.sizeBytes}, free ${ModelFiles.freeBytes(ctx)}, short $short")
+      return
+    }
     ModelFiles.startDownload(ctx, m, mobileData)
     downloadNote = ""
     watchDownloads()
@@ -189,7 +201,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
               ModelFiles.cancelDownload(ctx, m)
               downloads.remove(m.name)
               waiting.remove(m.name)
-              downloadNote = "${m.label} download failed (code ${st.reason}). Tap Download to try again."
+              VoiceLog.add("download: ${m.name} failed, reason ${st.reason}")
+              downloadNote = "${m.label} download failed: " + when (st.reason) {
+                android.app.DownloadManager.ERROR_INSUFFICIENT_SPACE ->
+                  "the phone ran out of space. Free up ${ModelFiles.size(m.sizeBytes)} or more (Android Settings → Storage), then tap Download again."
+                android.app.DownloadManager.ERROR_DEVICE_NOT_FOUND ->
+                  "the phone's storage wasn't available. Restart the phone, then tap Download again."
+                android.app.DownloadManager.ERROR_HTTP_DATA_ERROR, android.app.DownloadManager.ERROR_CANNOT_RESUME ->
+                  "the connection kept dropping. Tap Download to start again, ideally on steady Wi-Fi."
+                android.app.DownloadManager.ERROR_UNHANDLED_HTTP_CODE, android.app.DownloadManager.ERROR_TOO_MANY_REDIRECTS ->
+                  "the download site didn't answer properly. Try again in a little while."
+                else -> "error code ${st.reason}. Tap Download to try again."
+              }
             }
             else -> {
               downloads[m.name] = st.done.toFloat() / st.total
